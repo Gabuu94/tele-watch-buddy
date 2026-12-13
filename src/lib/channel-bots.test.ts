@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CHANNEL_BOT_PACKAGES, channelBotFunding, channelBotPrice, normalizeChannel } from "./channel-bots";
+import { CHANNEL_BOT_PACKAGES, channelBotFunding, channelBotPrice, checkoutChannel, normalizeChannel, verifyTelegramChannel } from "./channel-bots";
 
 describe("Channel Bots pricing", () => {
   it("offers packages with varying totals at the existing rate", () => {
@@ -32,5 +32,26 @@ describe("channel input", () => {
   it("accepts a public Telegram username or link", () => {
     expect(normalizeChannel("@My_Channel")).toBe("@My_Channel");
     expect(normalizeChannel("https://t.me/My_Channel")).toBe("@My_Channel");
+  });
+
+  it("verifies the Telegram response is the requested public channel", () => {
+    expect(verifyTelegramChannel({ id: -1001234567890, title: "My Channel", type: "channel", username: "My_Channel" }, "https://t.me/My_Channel")).toEqual({
+      id: "-1001234567890",
+      title: "My Channel",
+      username: "My_Channel",
+    });
+  });
+
+  it("rejects groups, mismatched usernames, and unavailable channel responses", () => {
+    expect(verifyTelegramChannel({ id: 123, title: "My Group", type: "supergroup", username: "My_Channel" }, "@My_Channel")).toBeNull();
+    expect(verifyTelegramChannel({ id: -1001234567890, title: "Other", type: "channel", username: "Other_Channel" }, "@My_Channel")).toBeNull();
+    expect(verifyTelegramChannel(undefined, "@My_Channel")).toBeNull();
+  });
+
+  it("requires verification to match the checkout destination", () => {
+    const verifiedChannel = { id: "-1001234567890", title: "My Channel", username: "My_Channel" };
+    expect(checkoutChannel({ channel: "@My_Channel", verifiedChannel })?.channel).toBe("@My_Channel");
+    expect(checkoutChannel({ channel: "@Other_Channel", verifiedChannel })).toBeNull();
+    expect(checkoutChannel({ channel: "@My_Channel" })).toBeNull();
   });
 });

@@ -4,9 +4,10 @@ const fixture = vi.hoisted(() => ({
   user: { id: "test-user", telegram_id: 123, balance: 90, channel_bot_balance: 0, rules_accepted: true, approved: true, state: {} as Record<string, any> },
   send: vi.fn(),
   rpc: vi.fn(),
+  getChat: vi.fn(),
 }));
 
-vi.mock("./telegram.server", () => ({ sendMessage: fixture.send, answerCallback: vi.fn(), sendPhoto: vi.fn(), qrUrl: vi.fn() }));
+vi.mock("./telegram.server", () => ({ sendMessage: fixture.send, answerCallback: vi.fn(), sendPhoto: vi.fn(), qrUrl: vi.fn(), tg: fixture.getChat }));
 vi.mock("@supabase/supabase-js", () => ({
   createClient: () => ({
     rpc: fixture.rpc,
@@ -42,6 +43,8 @@ describe("Channel Bots checkout", () => {
     fixture.user.channel_bot_balance = 0;
     fixture.send.mockReset();
     fixture.rpc.mockReset();
+    fixture.getChat.mockReset();
+    fixture.getChat.mockResolvedValue({ ok: true, result: { id: -1001234567890, title: "My Channel", type: "channel", username: "My_Channel" } });
     fixture.rpc.mockResolvedValue({ data: { order_id: "test-order", price_paid: 50, remaining_balance: 10 }, error: null });
   });
 
@@ -49,10 +52,11 @@ describe("Channel Bots checkout", () => {
     await click("cbbuy");
     expect(fixture.user.state['awaiting']).toBe("cbchannel");
     await message("https://t.me/My_Channel");
-    expect(fixture.user.state['cbCheckout']).toEqual({ channel: "@My_Channel" });
+    expect(fixture.user.state['cbCheckout']).toMatchObject({ channel: "@My_Channel" });
+    expect(fixture.getChat).toHaveBeenCalledWith("getChat", { chat_id: "@My_Channel" });
     await click("cbpackages");
     await click("cbqty:1000");
-    expect(fixture.user.state['cbCheckout']).toEqual({ channel: "@My_Channel", quantity: 1000, reviewed: false });
+    expect(fixture.user.state['cbCheckout']).toMatchObject({ channel: "@My_Channel", quantity: 1000, reviewed: false });
     await click("cbconfirm");
     expect(fixture.rpc).not.toHaveBeenCalled();
     expect(fixture.user.balance).toBe(90);
@@ -67,7 +71,7 @@ describe("Channel Bots checkout", () => {
     await click("cbfundorder");
     expect(fixture.user.state['amount']).toBe(50);
     expect(fixture.user.state['topupType']).toBe("channel_bots");
-    expect(fixture.user.state['cbCheckout']).toEqual({ channel: "@My_Channel", quantity: 1000, reviewed: true });
+    expect(fixture.user.state['cbCheckout']).toMatchObject({ channel: "@My_Channel", quantity: 1000, reviewed: true });
     expect(fixture.user.state['vip']).toBe(true);
     expect(fixture.rpc).not.toHaveBeenCalled();
     fixture.user.channel_bot_balance = 60;
@@ -88,5 +92,25 @@ describe("Channel Bots checkout", () => {
     expect(fixture.user.state['cbCheckout']['quantity']).toBe(1250);
     await click("cb");
     expect(fixture.user.state['cbCheckout']).toBeNull();
+  });
+
+  it("keeps the link step open when Telegram says the destination is a group or unavailable", async () => {
+    await click("cbbuy");
+    fixture.getChat.mockResolvedValueOnce({ ok: true, result: { id: 123, title: "My Group", type: "supergroup", username: "My_Channel" } });
+    await message("@My_Channel");
+    expect(fixture.user.state['awaiting']).toBe("cbchannel");
+    expect(fixture.user.state['cbCheckout']).toBeNull();
+    fixture.getChat.mockResolvedValueOnce({ ok: false, description: "chat not found" });
+    await message("@My_Channel");
+    expect(fixture.user.state['awaiting']).toBe("cbchannel");
+    expect(fixture.rpc).not.toHaveBeenCalled();
+  });
+
+  it("does not allow payment for an old draft without Telegram verification", async () => {
+    fixture.user.channel_bot_balance = 100;
+    fixture.user.state['cbCheckout'] = { channel: "@My_Channel", quantity: 1000, reviewed: true };
+    await click("cbconfirm");
+    expect(fixture.rpc).not.toHaveBeenCalled();
+    expect(fixture.user.channel_bot_balance).toBe(100);
   });
 });

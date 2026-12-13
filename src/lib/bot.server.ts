@@ -1,5 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
-import { answerCallback, qrUrl, sendMessage, sendPhoto, type Button } from "./telegram.server";
+import { answerCallback, qrUrl, sendMessage, sendPhoto, tg, type Button } from "./telegram.server";
 import {
   CHANNEL_BOT_MIN_DEPOSIT,
   CHANNEL_BOT_PACKAGES,
@@ -7,7 +7,9 @@ import {
   CHANNEL_BOT_MIN_QUANTITY,
   CHANNEL_BOT_UNIT_PRICE,
   channelBotPrice,
+  checkoutChannel,
   normalizeChannel,
+  verifyTelegramChannel,
 } from "./channel-bots";
 
 export const CATEGORIES = [
@@ -173,10 +175,11 @@ async function sendChannelBotMenu(user: BotUser, chatId: number) {
 }
 
 async function sendChannelBotQuantities(user: BotUser, chatId: number) {
-  const channel = normalizeChannel(String(user.state?.cbCheckout?.channel ?? ""));
-  if (!channel) return sendMessage(chatId, "Please paste your channel link again.", [[{ text: "Start order", callback_data: "cbbuy" }]]);
+  const destination = checkoutChannel(user.state?.cbCheckout);
+  if (!destination) return sendMessage(chatId, "Please paste and verify your public channel link again.", [[{ text: "Start order", callback_data: "cbbuy" }]]);
+  const { channel, verified } = destination;
   await setState(user.id, { awaiting: "cbquantity", cbChannel: channel });
-  await sendMessage(chatId, `🤖 <b>CHOOSE YOUR PACKAGE</b>\n\nChannel  <b>${html(channel)}</b>\n\nChoose a quantity below, or type a custom whole number (minimum 600).`, [
+  await sendMessage(chatId, `🤖 <b>CHOOSE YOUR PACKAGE</b>\n\nChannel  <b>${html(verified.title)}</b>\nUsername  <b>${html(channel)}</b>\nStatus  <b>✓ Verified with Telegram</b>\n\nChoose a quantity below, or type a custom whole number (minimum 600).`, [
     ...CHANNEL_BOT_PACKAGES.map((quantity) => [{ text: `${quantity.toLocaleString()} bots · ${money(channelBotPrice(quantity))}`, callback_data: `cbqty:${quantity}` }]),
     [{ text: "✎ Change channel", callback_data: "cbbuy" }],
     [{ text: "← Cancel", callback_data: "cb" }],
@@ -184,14 +187,15 @@ async function sendChannelBotQuantities(user: BotUser, chatId: number) {
 }
 
 async function reviewChannelBotOrder(user: BotUser, chatId: number, quantity: number) {
-  const channel = normalizeChannel(String(user.state?.cbCheckout?.channel ?? ""));
-  if (!channel || !Number.isInteger(quantity) || quantity < CHANNEL_BOT_MIN_QUANTITY || quantity > 2147483647) {
-    await sendMessage(chatId, "Enter a valid channel and a whole quantity of at least 600 bots.", [[{ text: "Choose package", callback_data: "cbpackages" }]]);
+  const destination = checkoutChannel(user.state?.cbCheckout);
+  if (!destination || !Number.isInteger(quantity) || quantity < CHANNEL_BOT_MIN_QUANTITY || quantity > 2147483647) {
+    await sendMessage(chatId, "Verify a public channel and enter a whole quantity of at least 600 bots.", [[{ text: "Choose package", callback_data: "cbpackages" }]]);
     return;
   }
+  const { channel, verified } = destination;
   const price = channelBotPrice(quantity);
-  await setState(user.id, { awaiting: null, cbCheckout: { channel, quantity, reviewed: false } });
-  await sendMessage(chatId, `🤖 <b>DOUBLE-CHECK YOUR ORDER</b>\n\nChannel  <b>${html(channel)}</b>\nLink  <code>https://t.me/${html(channel.slice(1))}</code>\nQuantity  <b>${quantity.toLocaleString()} bots</b>\nTotal  <b>${money(price)}</b>\n\nCheck the destination and quantity carefully. Nothing has been charged.`, [
+  await setState(user.id, { awaiting: null, cbCheckout: { channel, verifiedChannel: verified, quantity, reviewed: false } });
+  await sendMessage(chatId, `🤖 <b>DOUBLE-CHECK YOUR ORDER</b>\n\nChannel  <b>${html(verified.title)}</b>\nUsername  <b>${html(channel)}</b>\nLink  <code>https://t.me/${html(channel.slice(1))}</code>\nStatus  <b>✓ Verified with Telegram</b>\nQuantity  <b>${quantity.toLocaleString()} bots</b>\nTotal  <b>${money(price)}</b>\n\nCheck the destination and quantity carefully. Nothing has been charged.`, [
     [{ text: "Open channel to check", url: `https://t.me/${channel.slice(1)}` }],
     [{ text: "✓ Details correct · Continue to payment", callback_data: "cbpay" }],
     [{ text: "✎ Change channel", callback_data: "cbbuy" }, { text: "✎ Change quantity", callback_data: "cbpackages" }],
@@ -201,15 +205,16 @@ async function reviewChannelBotOrder(user: BotUser, chatId: number, quantity: nu
 
 async function sendChannelBotPayment(user: BotUser, chatId: number) {
   const draft = user.state?.cbCheckout;
-  const channel = normalizeChannel(String(draft?.channel ?? ""));
+  const destination = checkoutChannel(draft);
   const quantity = Number(draft?.quantity ?? 0);
-  if (!channel || !Number.isInteger(quantity) || quantity < 600 || quantity > 2147483647) {
-    await sendMessage(chatId, "Please choose your channel and package first.", [[{ text: "Start order", callback_data: "cbbuy" }]]);
+  if (!destination || !Number.isInteger(quantity) || quantity < 600 || quantity > 2147483647) {
+    await sendMessage(chatId, "Please verify your public channel and choose a package first.", [[{ text: "Start order", callback_data: "cbbuy" }]]);
     return;
   }
+  const { channel, verified } = destination;
   const price = channelBotPrice(quantity);
   const available = Number(user.channel_bot_balance);
-  await setState(user.id, { awaiting: null, cbCheckout: { channel, quantity, reviewed: true } });
+  await setState(user.id, { awaiting: null, cbCheckout: { channel, verifiedChannel: verified, quantity, reviewed: true } });
   const rows: Button[][] = available >= price
     ? [[{ text: `✓ Pay ${money(price)} from Channel Bots balance`, callback_data: "cbconfirm" }]]
     : [[{ text: "↗ Fund this order with crypto", callback_data: "cbfundorder" }]];
@@ -289,16 +294,27 @@ async function handleMessage(message: any) {
   if (awaiting === "cbchannel") {
     const channel = normalizeChannel(text);
     if (!channel) {
-      await sendMessage(chatId, "❌ Send a public channel username such as <code>@yourchannel</code> or a link such as <code>https://t.me/yourchannel</code>.", [[{ text: "← Channel Bots", callback_data: "cb" }]]);
+      await sendMessage(chatId, "❌ Send a public channel username such as <code>@yourchannel</code> or a link such as <code>https://t.me/yourchannel</code>. Private invite links and groups cannot be used.", [[{ text: "← Channel Bots", callback_data: "cb" }]]);
       return;
     }
-    await setState(user.id, { awaiting: null, cbCheckout: { channel } });
-    await sendMessage(chatId, `🔎 <b>CHECK YOUR CHANNEL</b>\n\nChannel  <b>${html(channel)}</b>\nLink  <code>https://t.me/${html(channel.slice(1))}</code>\n\nOpen the link and make sure this is the correct destination.`, [
-      [{ text: "Open channel to check", url: `https://t.me/${channel.slice(1)}` }],
-      [{ text: "✓ Correct channel · Choose quantity", callback_data: "cbpackages" }],
-      [{ text: "✎ Change channel", callback_data: "cbbuy" }],
-      [{ text: "← Cancel", callback_data: "cb" }],
-    ]);
+    try {
+      const response = await tg<{ ok: boolean; result?: unknown }>("getChat", { chat_id: channel });
+      const verified = response.ok ? verifyTelegramChannel(response.result, channel) : null;
+      if (!verified) {
+        await sendMessage(chatId, "❌ <b>CHANNEL NOT VERIFIED</b>\n\nTelegram could not confirm this as an available public channel. Check the username, make sure it is a channel rather than a group, then paste the link again.", [[{ text: "← Channel Bots", callback_data: "cb" }]]);
+        return;
+      }
+      const verifiedName = `@${verified.username}`;
+      await setState(user.id, { awaiting: null, cbCheckout: { channel: verifiedName, verifiedChannel: verified } });
+      await sendMessage(chatId, `✅ <b>CHANNEL VERIFIED</b>\n\nChannel  <b>${html(verified.title)}</b>\nUsername  <b>${html(verifiedName)}</b>\nLink  <code>https://t.me/${html(verified.username)}</code>\n\nTelegram confirmed this public channel. Open the link and make sure it is the correct destination.`, [
+        [{ text: "Open channel to check", url: `https://t.me/${verified.username}` }],
+        [{ text: "✓ Correct channel · Choose quantity", callback_data: "cbpackages" }],
+        [{ text: "✎ Change channel", callback_data: "cbbuy" }],
+        [{ text: "← Cancel", callback_data: "cb" }],
+      ]);
+    } catch {
+      await sendMessage(chatId, "⚠️ Telegram could not check the channel just now. Nothing was ordered. Please paste the same link again shortly.", [[{ text: "← Channel Bots", callback_data: "cb" }]]);
+    }
     return;
   }
 
@@ -1258,9 +1274,10 @@ async function handleChannelBots(user: BotUser, chatId: number, data: string): P
   }
 
   if (data === "cbconfirm") {
-    const channel = normalizeChannel(String(user.state?.cbCheckout?.channel ?? ""));
+    const destination = checkoutChannel(user.state?.cbCheckout);
+    const channel = destination?.channel ?? null;
     const quantity = Number(user.state?.cbCheckout?.quantity ?? 0);
-    if (!user.state?.cbCheckout?.reviewed || !channel || !Number.isInteger(quantity) || quantity < CHANNEL_BOT_MIN_QUANTITY || quantity > 2147483647) {
+    if (!user.state?.cbCheckout?.reviewed || !destination || !channel || !Number.isInteger(quantity) || quantity < CHANNEL_BOT_MIN_QUANTITY || quantity > 2147483647) {
       await sendMessage(chatId, "Please start the Channel Bots order again.", [[{ text: "🤖 Buy channel bots", callback_data: "cbbuy" }]]);
       return true;
     }

@@ -21,3 +21,32 @@ export function normalizeChannel(input: string): string | null {
     ?? value.match(/^(?:https?:\/\/)?(?:www\.)?t\.me\/([A-Za-z0-9_]{5,32})\/?$/i)?.[1];
   return username ? `@${username}` : null;
 }
+
+export type VerifiedTelegramChannel = {
+  id: string;
+  title: string;
+  username: string;
+};
+
+export function verifyTelegramChannel(chat: unknown, input: string): VerifiedTelegramChannel | null {
+  const channel = normalizeChannel(input);
+  if (!channel || !chat || typeof chat !== "object") return null;
+  const candidate = chat as Record<string, unknown>;
+  const id = candidate["id"];
+  const title = candidate["title"];
+  const username = candidate["username"];
+  if (candidate["type"] !== "channel" || typeof title !== "string" || !title.trim() || typeof username !== "string") return null;
+  if (`@${username}`.toLowerCase() !== channel.toLowerCase()) return null;
+  if (!((typeof id === "number" && Number.isSafeInteger(id)) || (typeof id === "string" && id.length > 0))) return null;
+  return { id: String(id), title: title.trim(), username };
+}
+
+export function checkoutChannel(draft: unknown): { channel: string; verified: VerifiedTelegramChannel } | null {
+  if (!draft || typeof draft !== "object") return null;
+  const checkout = draft as Record<string, unknown>;
+  const channel = normalizeChannel(String(checkout["channel"] ?? ""));
+  const verified = checkout["verifiedChannel"];
+  if (!channel || !verified || typeof verified !== "object") return null;
+  const proof = verifyTelegramChannel({ ...(verified as Record<string, unknown>), type: "channel" }, channel);
+  return proof ? { channel: `@${proof.username}`, verified: proof } : null;
+}

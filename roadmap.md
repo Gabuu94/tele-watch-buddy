@@ -9,3 +9,4 @@
 - [x] Add channel-link review and priced quantity buttons before payment
 - [x] Preserve checkout during separate crypto funding and allow return to payment
 - [x] Test the revised Telegram checkout and verify checks
+- [x] Verify pasted channel links with Telegram and carry verification through payment
