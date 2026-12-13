@@ -27,6 +27,8 @@ export function WalletManager() {
   const [minDeposit, setMinDeposit] = useState("50");
   const [referral, setReferral] = useState("5");
   const [npKey, setNpKey] = useState("");
+  const [showKey, setShowKey] = useState(false);
+  const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     if (settings.data) {
@@ -109,24 +111,65 @@ export function WalletManager() {
               automatically" option and their balance is credited instantly after the payment confirms.
             </p>
           </CardHeader>
-          <CardContent className="flex flex-wrap items-end gap-3">
-            <div className="min-w-0 flex-1 space-y-1">
+          <CardContent className="space-y-3">
+            <div className="space-y-1">
               <Label className="text-xs">NOWPayments API key</Label>
-              <Input
-                type="password"
-                placeholder="Paste your NOWPayments API key"
-                value={npKey}
-                onChange={(e) => setNpKey(e.target.value)}
-              />
+              <div className="flex flex-wrap items-center gap-2">
+                <Input
+                  className="min-w-0 flex-1"
+                  type={showKey ? "text" : "password"}
+                  placeholder="Paste your NOWPayments API key"
+                  value={npKey}
+                  onChange={(e) => setNpKey(e.target.value)}
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  aria-pressed={showKey}
+                  onClick={() => setShowKey((v) => !v)}
+                >
+                  {showKey ? "Hide" : "Show"}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={!npKey}
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(npKey);
+                      setCopied(true);
+                      setTimeout(() => setCopied(false), 2000);
+                    } catch {
+                      setCopied(false);
+                    }
+                  }}
+                >
+                  {copied ? "Copied" : "Copy"}
+                </Button>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {npKey
+                  ? `${npKey.length} characters in the box${showKey ? "" : " — hidden, press Show to read it back"}`
+                  : "Nothing in the box yet."}
+              </p>
+              {settings.data?.["nowpayments_api_key"] ? (
+                <p className="text-xs text-muted-foreground">
+                  Saved key: {settings.data["nowpayments_api_key"].length} characters.
+                </p>
+              ) : null}
             </div>
-            <Button onClick={() => setSetting.mutate({ key: "nowpayments_api_key", value: npKey })}>
-              {settings.data?.["nowpayments_api_key"] ? "Update key" : "Activate"}
-            </Button>
-            {settings.data?.["nowpayments_api_key"] ? (
-              <Badge variant="default">automatic top-ups live</Badge>
-            ) : (
-              <Badge variant="outline">not active</Badge>
-            )}
+            <div className="flex flex-wrap items-center gap-3">
+              <Button onClick={() => setSetting.mutate({ key: "nowpayments_api_key", value: npKey })}>
+                {settings.data?.["nowpayments_api_key"] ? "Update key" : "Activate"}
+              </Button>
+              {settings.data?.["nowpayments_api_key"] ? (
+                <Badge variant="default">automatic top-ups live</Badge>
+              ) : (
+                <Badge variant="outline">not active</Badge>
+              )}
+            </div>
           </CardContent>
         </Card>
 
