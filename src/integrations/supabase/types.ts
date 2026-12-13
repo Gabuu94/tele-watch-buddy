@@ -24,10 +24,11 @@ export type Database = {
           referral_earned: number
           referred_by: string | null
           rules_accepted: boolean
-          state: Json
+          state: NonNullable<Json>
           telegram_id: number
           username: string | null
         }
+        ComputedFields: never
         Insert: {
           approved?: boolean
           balance?: number
@@ -37,7 +38,7 @@ export type Database = {
           referral_earned?: number
           referred_by?: string | null
           rules_accepted?: boolean
-          state?: Json
+          state?: NonNullable<Json>
           telegram_id: number
           username?: string | null
         }
@@ -50,7 +51,7 @@ export type Database = {
           referral_earned?: number
           referred_by?: string | null
           rules_accepted?: boolean
-          state?: Json
+          state?: NonNullable<Json>
           telegram_id?: number
           username?: string | null
         }
@@ -78,6 +79,7 @@ export type Database = {
           status: string
           tier: string
         }
+        ComputedFields: never
         Insert: {
           bot_user_id: string
           code?: string | null
@@ -124,6 +126,7 @@ export type Database = {
           price: number
           proxy_id: string | null
         }
+        ComputedFields: never
         Insert: {
           bot_user_id: string
           created_at?: string
@@ -179,6 +182,7 @@ export type Database = {
           sold: boolean
           zip: string
         }
+        ComputedFields: never
         Insert: {
           category: string
           city: string
@@ -225,6 +229,7 @@ export type Database = {
           updated_at: string
           value: string
         }
+        ComputedFields: never
         Insert: {
           key: string
           updated_at?: string
@@ -255,6 +260,7 @@ export type Database = {
           tx_hash: string | null
           wallet_id: string | null
         }
+        ComputedFields: never
         Insert: {
           admin_note?: string | null
           amount_usd: number
@@ -313,6 +319,7 @@ export type Database = {
           role: Database["public"]["Enums"]["app_role"]
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -339,6 +346,7 @@ export type Database = {
           network: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           active?: boolean
           address: string
