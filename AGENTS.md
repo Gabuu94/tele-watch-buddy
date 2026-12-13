@@ -8,3 +8,5 @@
 > Commits you push to the connected branch sync back to Lovable and show up in
 > the editor, so keep the branch in a working state.
 <!-- LOVABLE:END -->
+
+- Keep Channel Bots pricing and package choices in the client-safe channel-bots module; checkout must review the channel before payment and preserve its draft through crypto top-ups.

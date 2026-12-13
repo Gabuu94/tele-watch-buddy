@@ -1,6 +1,12 @@
 export const CHANNEL_BOT_MIN_QUANTITY = 600;
 export const CHANNEL_BOT_UNIT_PRICE = 0.05;
 export const CHANNEL_BOT_MIN_DEPOSIT = 30;
+export const CHANNEL_BOT_PACKAGES = [600, 1000, 2000, 5000, 10000] as const;
+
+export function channelBotFunding(price: number, balance: number, minimum = CHANNEL_BOT_MIN_DEPOSIT): number {
+  const shortfall = Math.round((price - balance) * 100) / 100;
+  return shortfall > 0 ? Math.max(minimum, shortfall) : 0;
+}
 
 export function channelBotPrice(quantity: number): number {
   if (!Number.isInteger(quantity) || quantity < CHANNEL_BOT_MIN_QUANTITY) {
