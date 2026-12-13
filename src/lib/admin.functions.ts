@@ -58,7 +58,7 @@ export const getDashboard = createServerFn({ method: "GET" })
         .limit(50),
       supabaseAdmin
         .from("topups")
-        .select("id, network, amount_usd, status, tx_hash, pay_address, created_at, bot_users(telegram_id, username)")
+        .select("id, network, amount_usd, status, tx_hash, pay_address, balance_type, created_at, bot_users(telegram_id, username)")
         .order("created_at", { ascending: false })
         .limit(50),
     ]);
@@ -311,7 +311,7 @@ export const searchCustomers = createServerFn({ method: "GET" })
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     let query = supabaseAdmin
       .from("bot_users")
-      .select("id, telegram_id, username, first_name, balance, referral_earned, created_at")
+      .select("id, telegram_id, username, first_name, balance, channel_bot_balance, referral_earned, created_at")
       .order("created_at", { ascending: false })
       .limit(50);
     if (data.search) {
@@ -427,5 +427,65 @@ export const resolveNumberOrder = createServerFn({ method: "POST" })
     const phone = String(data.phone ?? "").trim() || order.phone;
     await supabaseAdmin.from("number_orders").update({ status: "received", code, phone }).eq("id", data.id);
     await sendMessage(chat, `✦ <b>SMS RECEIVED</b>\n\n${order.service} · <code>${phone}</code>\n\nYour code  <b><code>${code.replace(/</g, "")}</code></b>`, [[{ text: "◷ My numbers", callback_data: "nmy" }]]).catch(() => {});
+    return { ok: true };
+  });
+
+export const listChannelBotOrders = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context }) => {
+    await assertAdmin(context);
+    const { data, error } = await context.supabase
+      .from("channel_bot_orders")
+      .select("id, channel, quantity, price, status, created_at, bot_users(username, telegram_id)")
+      .order("created_at", { ascending: false })
+      .limit(100);
+    if (error) throw new Error(error.message);
+    return (data ?? []) as any[];
+  });
+
+export const resolveChannelBotOrder = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: { id: string; action: "complete" | "refund" }) => input)
+  .handler(async ({ data, context }) => {
+    await assertAdmin(context);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { data: row, error } = await supabaseAdmin
+      .from("channel_bot_orders")
+      .select("*, bot_users(telegram_id, username)")
+      .eq("id", data.id)
+      .single();
+    if (error) throw new Error(error.message);
+    const order = row as any;
+    const chat = Number(order.bot_users.telegram_id);
+    const channel = String(order.channel).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const { sendMessage } = await import("@/lib/telegram.server");
+
+    if (data.action === "complete") {
+      const { data: updated, error: updateError } = await supabaseAdmin
+        .from("channel_bot_orders")
+        .update({ status: "completed", completed_at: new Date().toISOString() })
+        .eq("id", data.id)
+        .eq("status", "pending")
+        .select("id")
+        .maybeSingle();
+      if (updateError) throw new Error(updateError.message);
+      if (!updated) throw new Error("Only pending Channel Bots orders can be completed");
+      await sendMessage(
+        chat,
+        `✅ <b>CHANNEL BOTS ORDER COMPLETED</b>\n\nChannel  <b>${channel}</b>\nBots delivered  <b>${Number(order.quantity).toLocaleString()}</b>\nOrder total  <b>$${Number(order.price).toFixed(2)}</b>`,
+        [[{ text: "◷ My bot orders", callback_data: "cbmy" }]],
+      ).catch(() => {});
+      return { ok: true };
+    }
+
+    const { data: newBalance, error: refundError } = await supabaseAdmin.rpc("refund_channel_bot_order", {
+      _order_id: data.id,
+    });
+    if (refundError) throw new Error(refundError.message);
+    await sendMessage(
+      chat,
+      `↩ <b>CHANNEL BOTS ORDER REFUNDED</b>\n\nChannel  <b>${channel}</b>\nReturned  <b>$${Number(order.price).toFixed(2)}</b>\nChannel Bots balance  <b>$${Number(newBalance).toFixed(2)}</b>`,
+      [[{ text: "🤖 Channel Bots", callback_data: "cb" }]],
+    ).catch(() => {});
     return { ok: true };
   });

@@ -68,9 +68,10 @@ export function CustomerAccounts() {
 
         {a?.user ? (
           <>
-            <div className="grid gap-3 sm:grid-cols-3">
+            <div className="grid gap-3 sm:grid-cols-4">
               {[
-                { label: "Balance", value: money(a.user.balance) },
+                { label: "Shop balance", value: money(a.user.balance) },
+                { label: "Channel Bots balance", value: money(a.user.channel_bot_balance) },
                 { label: "Referral earnings", value: money(a.user.referral_earned) },
                 { label: "People invited", value: String(a.referrals.length) },
               ].map((s) => (

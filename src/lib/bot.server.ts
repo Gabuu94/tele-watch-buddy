@@ -1,5 +1,12 @@
 import { createClient } from "@supabase/supabase-js";
 import { answerCallback, qrUrl, sendMessage, sendPhoto, type Button } from "./telegram.server";
+import {
+  CHANNEL_BOT_MIN_DEPOSIT,
+  CHANNEL_BOT_MIN_QUANTITY,
+  CHANNEL_BOT_UNIT_PRICE,
+  channelBotPrice,
+  normalizeChannel,
+} from "./channel-bots";
 
 export const CATEGORIES = [
   "Luxury proxy",
@@ -41,6 +48,7 @@ type BotUser = {
   id: string;
   telegram_id: number;
   balance: number;
+  channel_bot_balance: number;
   rules_accepted: boolean;
   referred_by: string | null;
   referral_earned: number;
@@ -128,6 +136,7 @@ function html(value: unknown) {
 function mainMenuKeyboard(): Button[][] {
   return [
     [{ text: "✦ Open store", callback_data: "store" }],
+    [{ text: "🤖 Channel Bots · 600 for $30", callback_data: "cb" }],
     [{ text: "☏ Virtual numbers", callback_data: "num" }, { text: "⌕ Search proxies", callback_data: "search" }],
     [{ text: "◷ My numbers", callback_data: "nmy" }],
     [{ text: "◈ My account", callback_data: "me" }, { text: "↗ Add funds", callback_data: "topup" }],
@@ -144,7 +153,26 @@ async function sendMainMenu(chatId: number) {
   await sendMessage(chatId, "💎 <b>LUXURY SOCKS</b>\n<em>Private proxy collection</em>\n\nSelect where you would like to go.", mainMenuKeyboard());
 }
 
-const backRow = (data = "menu"): Button[] => [{ text: data === "menu" ? "← Main menu" : "← Categories", callback_data: data }];
+async function sendChannelBotMenu(user: BotUser, chatId: number) {
+  await sendMessage(
+    chatId,
+    `🤖 <b>CHANNEL BOTS</b>\n<em>A dedicated mini-store for your Telegram channel</em>\n\n` +
+      `Channel Bots balance  <b>${money(user.channel_bot_balance)}</b>\n` +
+      `Rate  <b>${money(CHANNEL_BOT_UNIT_PRICE)} per bot</b>\n` +
+      `Minimum order  <b>${CHANNEL_BOT_MIN_QUANTITY} bots · ${money(channelBotPrice(CHANNEL_BOT_MIN_QUANTITY))}</b>\n\n` +
+      `This balance is separate from your shop balance and is funded by its own crypto top-ups.`,
+    [
+      [{ text: "🤖 Buy channel bots", callback_data: "cbbuy" }],
+      [{ text: "↗ Add Channel Bots funds", callback_data: "cbtop" }],
+      [{ text: "◷ My bot orders", callback_data: "cbmy" }],
+      backRow(),
+    ],
+  );
+}
+
+const backRow = (data = "menu"): Button[] => [
+  { text: data === "menu" ? "← Main menu" : data === "cb" ? "← Channel Bots" : "← Categories", callback_data: data },
+];
 
 export async function handleUpdate(update: any) {
   if (update.callback_query) return handleCallback(update.callback_query);
@@ -186,6 +214,58 @@ async function handleMessage(message: any) {
   if (!user.rules_accepted) return askRules(chatId);
 
   const awaiting = user.state?.awaiting;
+
+  if (awaiting === "cbamount") {
+    const min = await setting("channel_bot_min_deposit", CHANNEL_BOT_MIN_DEPOSIT);
+    const amount = Number(text.replace(",", "."));
+    if (!Number.isFinite(amount) || amount < min) {
+      await sendMessage(chatId, `↗ <b>CHANNEL BOTS FUNDS</b>\n\nMinimum top-up is <b>${money(min)}</b>. Please enter a higher amount.`);
+      return;
+    }
+    await setState(user.id, { awaiting: null, amount, topupType: "channel_bots" });
+    const { data: wallets } = await db().from("wallets").select("*").eq("active", true).order("network");
+    const npEnabled = Boolean(await stringSetting("nowpayments_api_key"));
+    if (!wallets?.length && !npEnabled) {
+      await sendMessage(chatId, "⚠️ Channel Bots top-ups are temporarily unavailable. Please contact @luxury_sock.", [[{ text: "← Channel Bots", callback_data: "cb" }]]);
+      return;
+    }
+    const rows: Button[][] = [];
+    if (npEnabled) rows.push([{ text: "⚡ Automatic crypto payment", callback_data: "cbnpauto" }]);
+    for (const w of (wallets ?? []) as any[]) {
+      rows.push([{ text: `${w.network} · ${String(w.currency).toUpperCase()} (manual review)`, callback_data: `cbnet:${w.id}` }]);
+    }
+    rows.push([{ text: "← Channel Bots", callback_data: "cb" }]);
+    await sendMessage(chatId, `↗ <b>CHANNEL BOTS FUNDS</b>\n\nRequested amount  <b>${money(amount)}</b>\n\nSelect a payment method. Funds are credited only to your Channel Bots balance.`, rows);
+    return;
+  }
+
+  if (awaiting === "cbchannel") {
+    const channel = normalizeChannel(text);
+    if (!channel) {
+      await sendMessage(chatId, "❌ Send a public channel username such as <code>@yourchannel</code> or a link such as <code>https://t.me/yourchannel</code>.", [[{ text: "← Channel Bots", callback_data: "cb" }]]);
+      return;
+    }
+    await setState(user.id, { awaiting: "cbquantity", cbChannel: channel });
+    await sendMessage(chatId, `🤖 <b>NEW BOT ORDER</b>\n\nChannel  <b>${html(channel)}</b>\n\nHow many bots do you need? Minimum <b>${CHANNEL_BOT_MIN_QUANTITY}</b>.`, [[{ text: "← Channel Bots", callback_data: "cb" }]]);
+    return;
+  }
+
+  if (awaiting === "cbquantity") {
+    const quantity = Number(text.trim());
+    const channel = String(user.state?.cbChannel ?? "");
+    if (!Number.isInteger(quantity) || quantity < CHANNEL_BOT_MIN_QUANTITY || quantity > 2147483647 || !channel) {
+      await sendMessage(chatId, `❌ Enter a whole number of bots, minimum <b>${CHANNEL_BOT_MIN_QUANTITY}</b>.`, [[{ text: "← Channel Bots", callback_data: "cb" }]]);
+      return;
+    }
+    const price = channelBotPrice(quantity);
+    await setState(user.id, { awaiting: null, cbChannel: channel, cbQuantity: quantity });
+    await sendMessage(
+      chatId,
+      `🤖 <b>CONFIRM BOT ORDER</b>\n\nChannel  <b>${html(channel)}</b>\nQuantity  <b>${quantity.toLocaleString()} bots</b>\nRate  <b>${money(CHANNEL_BOT_UNIT_PRICE)} per bot</b>\nTotal  <b>${money(price)}</b>\n\nPayment is taken from your Channel Bots balance. Paid orders are queued for fulfilment.`,
+      [[{ text: `✓ Confirm · ${money(price)}`, callback_data: "cbconfirm" }], [{ text: "← Cancel", callback_data: "cb" }]],
+    );
+    return;
+  }
 
   if (awaiting === "amount") {
     const min = await setting("min_deposit", 50);
@@ -232,13 +312,14 @@ async function handleMessage(message: any) {
 
   if (awaiting === "txhash") {
     const topupId = user.state?.topupId;
+    const isChannelBots = user.state?.topupType === "channel_bots";
     await setState(user.id, { awaiting: null });
     if (topupId) {
       await db().from("topups").update({ tx_hash: text, status: "pending_review" }).eq("id", topupId);
       await sendMessage(
         chatId,
-        "◷ <b>Payment submitted</b>\n\nYour transaction is awaiting review. Your balance will update after the amount received is confirmed.",
-        [backRow()],
+        `◷ <b>Payment submitted</b>\n\nYour transaction is awaiting review. Your ${isChannelBots ? "Channel Bots balance" : "shop balance"} will update after the amount received is confirmed.`,
+        [backRow(isChannelBots ? "cb" : "menu")],
       );
     }
     return;
@@ -303,7 +384,7 @@ async function handleCallback(cq: any) {
     const vip = isVip(user);
     await sendMessage(
       chatId,
-      `◈ <b>MY ACCOUNT</b>${vip ? "  ·  💎 <b>VIP MEMBER</b>" : ""}\n\nAvailable balance  <b>${money(user.balance)}</b>\nOrders placed  <b>${count ?? 0}</b>\nReferral earnings  <b>${money(user.referral_earned ?? 0)}</b>${vip ? "\n\n💎 VIP status  <b>Active</b>\nMember benefit  <b>10% off every purchase</b>" : ""}\n\nAccount ID  <code>${user.telegram_id}</code>`,
+      `◈ <b>MY ACCOUNT</b>${vip ? "  ·  💎 <b>VIP MEMBER</b>" : ""}\n\nShop balance  <b>${money(user.balance)}</b>\nChannel Bots balance  <b>${money(user.channel_bot_balance)}</b>\nOrders placed  <b>${count ?? 0}</b>\nReferral earnings  <b>${money(user.referral_earned ?? 0)}</b>${vip ? "\n\n💎 VIP status  <b>Active</b>\nMember benefit  <b>10% off every purchase</b>" : ""}\n\nAccount ID  <code>${user.telegram_id}</code>`,
       [[{ text: "↗ Add funds", callback_data: "topup" }, { text: "◷ Order history", callback_data: "hist" }], backRow()],
     );
     return;
@@ -405,11 +486,13 @@ async function handleCallback(cq: any) {
     await sendMessage(chatId, "✦ <b>THE STORE</b>\n\nWhat would you like today?", [
       [{ text: "◈ Proxies · private SOCKS5 / HTTP", callback_data: "buy" }],
       [{ text: "☏ Virtual numbers · SMS verification", callback_data: "num" }],
+      [{ text: "🤖 Channel Bots · separate balance", callback_data: "cb" }],
       backRow(),
     ]);
     return;
   }
 
+  if (await handleChannelBots(user, chatId, data)) return;
   if (await handleNumbers(user, chatId, data)) return;
 
   if (data === "buy") {
@@ -674,7 +757,7 @@ async function purchase(
   );
 }
 
-async function createNowpayment(user: BotUser, chatId: number, currency: string, amount: number) {
+async function createNowpayment(user: BotUser, chatId: number, currency: string, amount: number, balanceType: "main" | "channel_bots" = "main") {
   const sb = db();
   const apiKey = await stringSetting("nowpayments_api_key");
   if (!apiKey) {
@@ -690,6 +773,7 @@ async function createNowpayment(user: BotUser, chatId: number, currency: string,
       pay_currency: currency,
       amount_usd: amount,
       provider: "nowpayments",
+      balance_type: balanceType,
       status: "waiting",
     })
     .select("id")
@@ -706,7 +790,7 @@ async function createNowpayment(user: BotUser, chatId: number, currency: string,
       price_currency: "usd",
       pay_currency: currency,
       order_id: topupId,
-      order_description: "Luxury Socks balance top-up",
+      order_description: balanceType === "channel_bots" ? "Luxury Socks Channel Bots balance top-up" : "Luxury Socks balance top-up",
       ...(callbackBase ? { ipn_callback_url: `${callbackBase}/api/public/nowpayments/ipn` } : {}),
     }),
   });
@@ -733,12 +817,12 @@ async function createNowpayment(user: BotUser, chatId: number, currency: string,
     chatId,
     `⚡ <b>YOUR PAYMENT DETAILS</b>\n\nMethod  ${html(label)}\nRequested  <b>${money(amount)}</b>\nSend  <code>${html(body.pay_amount)} ${html(String(body.pay_currency).toUpperCase())}</code>\n\nAddress\n<code>${html(body.pay_address)}</code>` +
       (body.payin_extra_id ? `\nMemo / tag  <code>${html(body.payin_extra_id)}</code>` : "") +
-      `\n\nYour balance updates automatically after confirmation. If you send less, only the value received will be credited.`,
-    [backRow()],
+      `\n\nYour ${balanceType === "channel_bots" ? "Channel Bots balance" : "shop balance"} updates automatically after confirmation. If you send less, only the value received will be credited.`,
+    [backRow(balanceType === "channel_bots" ? "cb" : "menu")],
   );
 }
 
-async function createTopup(user: BotUser, chatId: number, walletId: string, amount: number) {
+async function createTopup(user: BotUser, chatId: number, walletId: string, amount: number, balanceType: "main" | "channel_bots" = "main") {
   const sb = db();
   const { data: wallet } = await sb.from("wallets").select("*").eq("id", walletId).maybeSingle();
   if (!wallet) {
@@ -757,6 +841,7 @@ async function createTopup(user: BotUser, chatId: number, walletId: string, amou
       pay_address: w.address,
       wallet_id: w.id,
       provider: "manual",
+      balance_type: balanceType,
       status: "waiting",
     })
     .select("id")
@@ -769,8 +854,8 @@ async function createTopup(user: BotUser, chatId: number, walletId: string, amou
     chatId,
     `◈ <b>MANUAL PAYMENT DETAILS</b>\n\nRequested  <b>${money(amount)}</b>\nNetwork  ${html(w.network)}\nCoin  ${html(String(w.currency).toUpperCase())}\n\nAddress\n<code>${html(w.address)}</code>` +
       (w.memo ? `\nMemo / tag  <code>${html(w.memo)}</code>` : "") +
-      `\n\nAfter sending, submit your transaction hash below. Your balance updates after the received amount is verified.`,
-    [[{ text: "✓ Submit transaction hash", callback_data: "paid" }], backRow()],
+      `\n\nAfter sending, submit your transaction hash below. Your ${balanceType === "channel_bots" ? "Channel Bots balance" : "shop balance"} updates after the received amount is verified.`,
+    [[{ text: "✓ Submit transaction hash", callback_data: "paid" }], backRow(balanceType === "channel_bots" ? "cb" : "menu")],
   );
 }
 
@@ -792,8 +877,10 @@ export async function creditTopupById(topupId: string, creditedUsd?: number) {
       : requested;
   const short = received + 0.01 < requested;
 
-  const newBalance = Number(u.balance) + received;
-  await sb.from("bot_users").update({ balance: newBalance }).eq("id", u.id);
+  const isChannelBots = t.balance_type === "channel_bots";
+  const balanceField = isChannelBots ? "channel_bot_balance" : "balance";
+  const newBalance = Number(u[balanceField] ?? 0) + received;
+  await sb.from("bot_users").update({ [balanceField]: newBalance }).eq("id", u.id);
   await sb
     .from("topups")
     .update({
@@ -804,7 +891,7 @@ export async function creditTopupById(topupId: string, creditedUsd?: number) {
     })
     .eq("id", t.id);
 
-  if (u.referred_by) {
+  if (u.referred_by && !isChannelBots) {
     const percent = await setting("referral_percent", 5);
     const bonus = (received * percent) / 100;
     const { data: ref } = await sb.from("bot_users").select("*").eq("id", u.referred_by).maybeSingle();
@@ -820,12 +907,13 @@ export async function creditTopupById(topupId: string, creditedUsd?: number) {
     }
   }
 
+  const balanceLabel = isChannelBots ? "Channel Bots balance" : "shop balance";
   await sendMessage(
     u.telegram_id,
     short
-      ? `⚠️ Partial payment received.\nExpected: <b>${money(requested)}</b>\nReceived: <b>${money(received)}</b>\n💰 New balance: <b>${money(newBalance)}</b>\n\nTop up again to cover the difference.`
-      : `✅ Payment received: <b>${money(received)}</b>\n💰 New balance: <b>${money(newBalance)}</b>`,
-    [[{ text: "Main menu", callback_data: "menu" }]],
+      ? `⚠️ Partial payment received.\nExpected: <b>${money(requested)}</b>\nReceived: <b>${money(received)}</b>\n💰 New ${balanceLabel}: <b>${money(newBalance)}</b>\n\nTop up again to cover the difference.`
+      : `✅ Payment received: <b>${money(received)}</b>\n💰 New ${balanceLabel}: <b>${money(newBalance)}</b>`,
+    [[{ text: isChannelBots ? "🤖 Open Channel Bots" : "Main menu", callback_data: isChannelBots ? "cb" : "menu" }]],
   );
 }
 
@@ -1024,6 +1112,137 @@ async function handleNumbers(user: BotUser, chatId: number, data: string): Promi
       ...list.filter((o) => o.status === "waiting").slice(0, 3).map((o) => [{ text: `↻ ${o.phone}`, callback_data: `nrf:${o.id}` }]),
       [{ text: "☏ Get a number", callback_data: "num" }],
       backRow(),
+    ]);
+    return true;
+  }
+
+  return false;
+}
+
+async function handleChannelBots(user: BotUser, chatId: number, data: string): Promise<boolean> {
+  if (data === "cb") {
+    await setState(user.id, {});
+    await sendChannelBotMenu(user, chatId);
+    return true;
+  }
+
+  if (data === "cbtop") {
+    const min = await setting("channel_bot_min_deposit", CHANNEL_BOT_MIN_DEPOSIT);
+    await setState(user.id, { awaiting: "cbamount", topupType: "channel_bots" });
+    await sendMessage(
+      chatId,
+      `↗ <b>CHANNEL BOTS FUNDS</b>\n\nEnter an amount in USD. Minimum top-up: <b>${money(min)}</b>.\n\nThis funds only your separate Channel Bots balance.`,
+      [[{ text: "← Channel Bots", callback_data: "cb" }]],
+    );
+    return true;
+  }
+
+  if (data === "cbnpauto") {
+    const amount = Number(user.state?.amount ?? 0);
+    if (!amount) {
+      await sendMessage(chatId, "Please start the Channel Bots top-up again.", [[{ text: "← Channel Bots", callback_data: "cb" }]]);
+      return true;
+    }
+    await sendMessage(
+      chatId,
+      `⚡ <b>CHANNEL BOTS CRYPTO PAYMENT</b>\n\nRequested amount  <b>${money(amount)}</b>\n\nSelect a coin. Only the value received is credited to your Channel Bots balance.`,
+      (NP_CURRENCIES.map(([code, label]) => [{ text: label, callback_data: `cbnpc:${code}` }]) as Button[][]).concat([
+        [{ text: "← Channel Bots", callback_data: "cb" }],
+      ]),
+    );
+    return true;
+  }
+
+  if (data.startsWith("cbnpc:")) {
+    const amount = Number(user.state?.amount ?? 0);
+    if (!amount) {
+      await sendMessage(chatId, "Please start the Channel Bots top-up again.", [[{ text: "← Channel Bots", callback_data: "cb" }]]);
+      return true;
+    }
+    await createNowpayment(user, chatId, data.slice(6), amount, "channel_bots");
+    return true;
+  }
+
+  if (data.startsWith("cbnet:")) {
+    const amount = Number(user.state?.amount ?? 0);
+    if (!amount) {
+      await sendMessage(chatId, "Please start the Channel Bots top-up again.", [[{ text: "← Channel Bots", callback_data: "cb" }]]);
+      return true;
+    }
+    await createTopup(user, chatId, data.slice(6), amount, "channel_bots");
+    return true;
+  }
+
+  if (data === "cbbuy") {
+    if (Number(user.channel_bot_balance) < channelBotPrice(CHANNEL_BOT_MIN_QUANTITY)) {
+      await sendMessage(
+        chatId,
+        `◈ <b>CHANNEL BOTS BALANCE NEEDED</b>\n\nMinimum order  <b>${money(channelBotPrice(CHANNEL_BOT_MIN_QUANTITY))}</b>\nAvailable  <b>${money(user.channel_bot_balance)}</b>`,
+        [[{ text: "↗ Add Channel Bots funds", callback_data: "cbtop" }], [{ text: "← Channel Bots", callback_data: "cb" }]],
+      );
+      return true;
+    }
+    await setState(user.id, { awaiting: "cbchannel" });
+    await sendMessage(
+      chatId,
+      "🤖 <b>NEW BOT ORDER</b>\n\nSend your public Telegram channel as <code>@yourchannel</code> or <code>https://t.me/yourchannel</code>.",
+      [[{ text: "← Channel Bots", callback_data: "cb" }]],
+    );
+    return true;
+  }
+
+  if (data === "cbconfirm") {
+    const channel = String(user.state?.cbChannel ?? "");
+    const quantity = Number(user.state?.cbQuantity ?? 0);
+    if (!channel || !Number.isInteger(quantity) || quantity < CHANNEL_BOT_MIN_QUANTITY) {
+      await sendMessage(chatId, "Please start the Channel Bots order again.", [[{ text: "🤖 Buy channel bots", callback_data: "cbbuy" }]]);
+      return true;
+    }
+    const price = channelBotPrice(quantity);
+    const sb = db();
+    const { data: fresh } = await sb.from("bot_users").select("channel_bot_balance").eq("id", user.id).single();
+    const available = Number((fresh as any)?.channel_bot_balance ?? 0);
+    if (available < price) {
+      await sendMessage(
+        chatId,
+        `◈ <b>INSUFFICIENT CHANNEL BOTS BALANCE</b>\n\nOrder total  <b>${money(price)}</b>\nAvailable  <b>${money(available)}</b>`,
+        [[{ text: "↗ Add Channel Bots funds", callback_data: "cbtop" }], [{ text: "← Channel Bots", callback_data: "cb" }]],
+      );
+      return true;
+    }
+    const { data: result, error } = await sb.rpc("purchase_channel_bots", {
+      _bot_user_id: user.id,
+      _channel: channel,
+      _quantity: quantity,
+    });
+    const purchase = Array.isArray(result) ? result[0] : result;
+    if (error || !purchase) {
+      await sendMessage(chatId, "⚠️ The order could not be placed. No additional charge was made; please try again.", [[{ text: "← Channel Bots", callback_data: "cb" }]]);
+      return true;
+    }
+    await setState(user.id, {});
+    await sendMessage(
+      chatId,
+      `✅ <b>CHANNEL BOTS ORDER PAID</b>\n\nOrder  <b>#${String(purchase.order_id).slice(0, 8).toUpperCase()}</b>\nChannel  <b>${html(channel)}</b>\nQuantity  <b>${quantity.toLocaleString()} bots</b>\nPaid  <b>${money(purchase.price_paid)}</b>\nStatus  <b>Queued for fulfilment</b>\n\nRemaining Channel Bots balance  <b>${money(purchase.remaining_balance)}</b>`,
+      [[{ text: "◷ My bot orders", callback_data: "cbmy" }], [{ text: "🤖 Channel Bots", callback_data: "cb" }]],
+    );
+    return true;
+  }
+
+  if (data === "cbmy") {
+    const { data: rows } = await db()
+      .from("channel_bot_orders")
+      .select("id, channel, quantity, price, status, created_at")
+      .eq("bot_user_id", user.id)
+      .order("created_at", { ascending: false })
+      .limit(10);
+    const orders = (rows ?? []) as any[];
+    const body = orders.length
+      ? orders.map((o) => `#${String(o.id).slice(0, 8).toUpperCase()} · <b>${html(o.channel)}</b>\n${Number(o.quantity).toLocaleString()} bots · ${money(o.price)} · ${html(o.status)}\n<i>${new Date(o.created_at).toUTCString()}</i>`).join("\n\n")
+      : "No Channel Bots orders yet.";
+    await sendMessage(chatId, `◷ <b>MY BOT ORDERS</b>\n\n${body}`, [
+      [{ text: "🤖 Buy channel bots", callback_data: "cbbuy" }],
+      [{ text: "← Channel Bots", callback_data: "cb" }],
     ]);
     return true;
   }

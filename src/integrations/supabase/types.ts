@@ -18,6 +18,7 @@ export type Database = {
         Row: {
           approved: boolean
           balance: number
+          channel_bot_balance: number
           created_at: string
           first_name: string | null
           id: string
@@ -32,6 +33,7 @@ export type Database = {
         Insert: {
           approved?: boolean
           balance?: number
+          channel_bot_balance?: number
           created_at?: string
           first_name?: string | null
           id?: string
@@ -45,6 +47,7 @@ export type Database = {
         Update: {
           approved?: boolean
           balance?: number
+          channel_bot_balance?: number
           created_at?: string
           first_name?: string | null
           id?: string
@@ -59,6 +62,51 @@ export type Database = {
           {
             foreignKeyName: "bot_users_referred_by_fkey"
             columns: ["referred_by"]
+            isOneToOne: false
+            referencedRelation: "bot_users"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      channel_bot_orders: {
+        Row: {
+          admin_note: string | null
+          bot_user_id: string
+          channel: string
+          completed_at: string | null
+          created_at: string
+          id: string
+          price: number
+          quantity: number
+          status: string
+        }
+        ComputedFields: never
+        Insert: {
+          admin_note?: string | null
+          bot_user_id: string
+          channel: string
+          completed_at?: string | null
+          created_at?: string
+          id?: string
+          price: number
+          quantity: number
+          status?: string
+        }
+        Update: {
+          admin_note?: string | null
+          bot_user_id?: string
+          channel?: string
+          completed_at?: string | null
+          created_at?: string
+          id?: string
+          price?: number
+          quantity?: number
+          status?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "channel_bot_orders_bot_user_id_fkey"
+            columns: ["bot_user_id"]
             isOneToOne: false
             referencedRelation: "bot_users"
             referencedColumns: ["id"]
@@ -246,6 +294,7 @@ export type Database = {
         Row: {
           admin_note: string | null
           amount_usd: number
+          balance_type: string
           bot_user_id: string
           created_at: string
           credited_at: string | null
@@ -264,6 +313,7 @@ export type Database = {
         Insert: {
           admin_note?: string | null
           amount_usd: number
+          balance_type?: string
           bot_user_id: string
           created_at?: string
           credited_at?: string | null
@@ -281,6 +331,7 @@ export type Database = {
         Update: {
           admin_note?: string | null
           amount_usd?: number
+          balance_type?: string
           bot_user_id?: string
           created_at?: string
           credited_at?: string | null
@@ -383,6 +434,15 @@ export type Database = {
         }
         Returns: boolean
       }
+      purchase_channel_bots: {
+        Args: { _bot_user_id: string; _channel: string; _quantity: number }
+        Returns: {
+          order_id: string
+          price_paid: number
+          remaining_balance: number
+        }[]
+      }
+      refund_channel_bot_order: { Args: { _order_id: string }; Returns: number }
     }
     Enums: {
       app_role: "admin" | "user"
